@@ -1,0 +1,21 @@
+{
+  "title": "《夜林奇遇》装箱试排 · 还片挡住下次取片（无解示例）",
+  "revision_number": 1,
+  "flats": [
+    {"code": "P1", "name": "森林·左片", "thickness": 3, "allowed_boxes": ["B1"]},
+    {"code": "P2", "name": "森林·右片", "thickness": 5, "allowed_boxes": ["B1"]}
+  ],
+  "boxes": [
+    {"code": "B1", "name": "一号箱", "capacity": 20},
+    {"code": "B2", "name": "二号箱", "capacity": 20}
+  ],
+  "sealed_boxes": [],
+  "operations": [
+    {"scene": "SC1", "action": "fetch", "flat": "P1"},
+    {"scene": "SC1", "action": "return", "flat": "P1"},
+    {"scene": "SC1", "action": "fetch", "flat": "P2"},
+    {"scene": "SC2", "action": "return", "flat": "P2"},
+    {"scene": "SC2", "action": "fetch", "flat": "P1"},
+    {"scene": "SC2", "action": "return", "flat": "P1"}
+  ]
+}

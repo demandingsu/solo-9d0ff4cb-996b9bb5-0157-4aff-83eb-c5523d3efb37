@@ -73,6 +73,56 @@ def wait_for_health(client: httpx.Client, tries: int = 40) -> None:
     raise RuntimeError(f"服务在 {tries * 0.5}s 内未就绪：{BASE}")
 
 
+def independent_packing_check(payload: dict, report: dict) -> list[str]:
+    """不信任服务端结论：按返回的开场清单与归属，独立模拟整场取还。"""
+    problems: list[str] = []
+    stacks = {b["box"]: list(b["opening_stack_top_to_bottom"]) for b in report["boxes"]}
+    assignment = dict(report["assignments"])
+    capacities = {b["code"]: b["capacity"] for b in payload["boxes"]}
+    thickness = {f["code"]: f["thickness"] for f in payload["flats"]}
+
+    # 容量与归属合法性
+    for b in report["boxes"]:
+        total = sum(thickness[c] for c in b["opening_stack_top_to_bottom"])
+        if total > capacities[b["box"]]:
+            problems.append(f"箱 {b['box']} 超容：{total}>{capacities[b['box']]}")
+    stacked = [c for b in report["boxes"] for c in b["opening_stack_top_to_bottom"]]
+    if sorted(stacked) != sorted(f["code"] for f in payload["flats"]):
+        problems.append("开场清单未覆盖全部景片或有重复")
+    for f in payload["flats"]:
+        if assignment.get(f["code"]) not in f["allowed_boxes"]:
+            problems.append(f"景片 {f['code']} 归属箱不在可用箱内")
+
+    outside: set[str] = set()
+    for step_no, (op, got) in enumerate(
+        zip(payload["operations"], report["operations"]), start=1
+    ):
+        flat = op["flat"]
+        box = assignment.get(flat)
+        if got.get("box") != box:
+            problems.append(f"第{step_no}步指示箱子与归属不一致")
+        if op["action"] in ("fetch", "取", "取片"):
+            if flat in outside:
+                problems.append(f"第{step_no}步取了箱外景片 {flat}")
+                continue
+            if not stacks[box] or stacks[box][0] != flat:
+                problems.append(
+                    f"第{step_no}步箱顶是 {stacks[box][0] if stacks[box] else '空箱'}，取不到 {flat}"
+                )
+            else:
+                stacks[box].pop(0)
+            outside.add(flat)
+        else:
+            if flat not in outside:
+                problems.append(f"第{step_no}步还了箱内景片 {flat}")
+                continue
+            stacks[box].insert(0, flat)
+            outside.discard(flat)
+    if outside:
+        problems.append(f"散场未归箱：{sorted(outside)}")
+    return problems
+
+
 def main() -> int:
     print(f"== 冒烟测试目标：{BASE} ==")
     with httpx.Client(base_url=BASE, timeout=15) as client:
@@ -238,6 +288,171 @@ def main() -> int:
         step("示例接口 safe", r.status_code == 200 and r.json()["sheet"]["title"].startswith("木偶戏"))
         r = client.get("/")
         step("首页 HTML 200", r.status_code == 200 and "木偶戏" in r.text)
+
+        # ================================================================
+        # 13. 装箱试排（巡演薄景片）
+        # ================================================================
+        print("\n-- 装箱试排 --")
+        r = client.get("/api/packing/rules")
+        step("装箱规则口径接口", r.status_code == 200 and "fetch_rule" in r.json())
+
+        spec = client.get("/openapi.json").json()
+        step("OpenAPI 含 /api/packing/rehearse", "/api/packing/rehearse" in spec["paths"])
+        step("OpenAPI 含装箱示例接口", "/api/packing/examples/{name}" in spec["paths"])
+
+        # 13.1 可行示例
+        feasible = load_example("packing_feasible.json")
+        r = client.post("/api/packing/rehearse", json=feasible)
+        body = r.json()
+        step("可行试排 200 且 feasible=true",
+             r.status_code == 200 and body.get("feasible") is True, r.text[:200])
+        step("返回 3 只箱开场清单",
+             len(body.get("boxes", [])) == 3
+             and all(b.get("opening_stack_top_to_bottom") for b in body["boxes"]))
+        stacked = sorted(c for b in body["boxes"] for c in b["opening_stack_top_to_bottom"])
+        step("开场清单覆盖全部 6 片且不重不漏",
+             stacked == sorted(f["code"] for f in feasible["flats"]), str(stacked))
+        for b in body["boxes"]:
+            step(f"箱 {b['box']} 厚度 {b['used_thickness']}<=容量 {b['capacity']}",
+                 b["used_thickness"] <= b["capacity"])
+            for f in feasible["flats"]:
+                if f["code"] in b["opening_stack_top_to_bottom"]:
+                    step(f"景片 {f['code']} 装入可用箱 {b['box']}",
+                         b["box"] in f["allowed_boxes"])
+        ops = body.get("operations", [])
+        step("每次取还都标明箱子", len(ops) == len(feasible["operations"])
+             and all(o.get("box") for o in ops))
+        step("取还指示带换景名称", ops and bool(ops[0].get("scene_name")))
+        step("响应声明已通过逐步模拟复核", body.get("verified_by_simulation") is True)
+        # 独立复核：按返回的开场清单再模拟一遍箱顶规则
+        independent = independent_packing_check(feasible, body)
+        step("冒烟端独立模拟全部取还成功", independent == [], str(independent))
+
+        # 13.2 别名路径等价
+        r2 = client.post("/api/packing", json=feasible)
+        step("别名 /api/packing 与正式路径等价",
+             r2.status_code == 200 and r2.json().get("feasible") is True)
+
+        # 13.3 还片挡住下次取片 => order_conflict
+        blocked = load_example("packing_blocked.json")
+        r = client.post("/api/packing/rehearse", json=blocked)
+        body = r.json()
+        step("挡片试排 feasible=false", r.status_code == 200 and body.get("feasible") is False)
+        step("原因码 order_conflict", body.get("reason") == "order_conflict",
+             body.get("reason"))
+        step("给出 return_blocks_next_fetch 冲突",
+             any(c.get("code") == "return_blocks_next_fetch"
+                 for c in body.get("hard_conflicts", [])),
+             json.dumps(body.get("hard_conflicts"), ensure_ascii=False))
+        step("冲突定位第 5 步 P1 被 P2 挡",
+             any(c.get("index") == 5 and c.get("flat") == "P1"
+                 and c.get("blocker") == "P2"
+                 for c in body.get("hard_conflicts", [])))
+
+        # 13.4 封箱试排：保留封箱清单的开场装法
+        sealed = load_example("packing_sealed.json")
+        r = client.post("/api/packing/rehearse", json=sealed)
+        body = r.json()
+        step("封箱试排可行", r.status_code == 200 and body.get("feasible") is True,
+             r.text[:200])
+        b1 = next(b for b in body["boxes"] if b["box"] == "B1")
+        step("B1 标记 sealed", b1.get("sealed") is True)
+        step("B1 开场清单等于封箱清单（顶到底）",
+             b1["opening_stack_top_to_bottom"] == ["P3", "P1", "P2"],
+             str(b1["opening_stack_top_to_bottom"]))
+        independent = independent_packing_check(sealed, body)
+        step("封箱方案独立模拟通过", independent == [], str(independent))
+
+        # 13.5 封箱顺序与取片矛盾 => order_conflict
+        bad_sealed = dict(sealed)
+        bad_sealed = json.loads(json.dumps(sealed))  # 深拷贝
+        bad_sealed["sealed_boxes"] = [{"box": "B1", "sealed_flats": ["P1", "P3", "P2"]}]
+        r = client.post("/api/packing/rehearse", json=bad_sealed)
+        body = r.json()
+        step("封箱顺序矛盾被判不可行", body.get("feasible") is False
+             and body.get("reason") == "order_conflict", body.get("reason"))
+
+        # 13.6 容量不足 => capacity_exceeded
+        cap = load_example("packing_capacity.json")
+        r = client.post("/api/packing/rehearse", json=cap)
+        body = r.json()
+        step("容量不足 feasible=false", body.get("feasible") is False)
+        step("原因码 capacity_exceeded", body.get("reason") == "capacity_exceeded",
+             body.get("reason"))
+        step("容量原因可读", any("厚度" in d for d in body.get("details", [])))
+
+        # 13.7 取还记录矛盾：取箱外景片 / 散场未归箱
+        conflict_payload = json.loads(json.dumps(feasible))
+        conflict_payload["operations"] = [
+            {"scene": "SC1", "action": "fetch", "flat": "P1"},
+            {"scene": "SC1", "action": "fetch", "flat": "P1"},
+            {"scene": "SC1", "action": "return", "flat": "P1"},
+        ]
+        r = client.post("/api/packing/rehearse", json=conflict_payload)
+        body = r.json()
+        step("取箱外景片 => record_conflict",
+             body.get("feasible") is False and body.get("reason") == "record_conflict",
+             body.get("reason"))
+
+        not_back = json.loads(json.dumps(feasible))
+        not_back["operations"] = [{"scene": "SC1", "action": "fetch", "flat": "P1"}]
+        r = client.post("/api/packing/rehearse", json=not_back)
+        body = r.json()
+        step("散场未归箱 => record_conflict",
+             body.get("feasible") is False and body.get("reason") == "record_conflict")
+
+        # 13.8 未知换景编号 => unknown_scene
+        unknown = json.loads(json.dumps(feasible))
+        unknown["operations"][0]["scene"] = "SC999"
+        r = client.post("/api/packing/rehearse", json=unknown)
+        body = r.json()
+        step("未知换景 => unknown_scene",
+             body.get("feasible") is False and body.get("reason") == "unknown_scene",
+             body.get("reason"))
+
+        # 13.9 结构非法 => 422
+        bad_struct = json.loads(json.dumps(feasible))
+        bad_struct["flats"][0]["allowed_boxes"] = ["NOPE"]
+        r = client.post("/api/packing/rehearse", json=bad_struct)
+        step("引用不存在的箱子 => 422", r.status_code == 422
+             and r.json().get("error") == "invalid_packing_plan")
+
+        only_one_box = json.loads(json.dumps(feasible))
+        only_one_box["boxes"] = feasible["boxes"][:1]
+        r = client.post("/api/packing/rehearse", json=only_one_box)
+        step("只有 1 只箱 => 422（要求 2～3 只）", r.status_code == 422)
+
+        # 13.10 不存在的口令表编号 => 404
+        missing_rev = json.loads(json.dumps(feasible))
+        missing_rev["revision_number"] = 999
+        r = client.post("/api/packing/rehearse", json=missing_rev)
+        step("口令表编号不存在 => 404", r.status_code == 404
+             and r.json().get("error") == "revision_not_found")
+
+        # 13.11 内置示例接口与中文别名载荷
+        for name in ("feasible", "blocked", "sealed", "capacity"):
+            r = client.get(f"/api/packing/examples/{name}")
+            step(f"装箱示例 {name}", r.status_code == 200 and "plan" in r.json())
+        r = client.get("/api/packing/examples/nope")
+        step("未知装箱示例 => 404", r.status_code == 404)
+
+        cn_payload = {
+            "景片": [
+                {"景片编号": "甲", "厚度": 2, "可用箱子": ["一号", "二号"]},
+                {"景片编号": "乙", "厚度": 3, "可用箱子": ["一号"]},
+            ],
+            "箱子": [
+                {"箱子编号": "一号", "可叠总厚度": 10},
+                {"箱子编号": "二号", "可叠总厚度": 10},
+            ],
+            "取还顺序": [
+                {"换景编号": "SC1", "动作": "取", "景片编号": "甲"},
+                {"换景编号": "SC1", "动作": "还", "景片编号": "甲"},
+            ],
+        }
+        r = client.post("/api/packing/rehearse", json=cn_payload)
+        step("中文别名装箱载荷可行", r.status_code == 200
+             and r.json().get("feasible") is True, r.text[:200])
 
     print(f"\n== 结果：{PASS} 项通过，{len(FAILURES)} 项失败 ==")
     if FAILURES:

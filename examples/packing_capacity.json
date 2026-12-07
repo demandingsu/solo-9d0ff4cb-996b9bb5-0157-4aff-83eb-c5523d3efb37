@@ -1,0 +1,18 @@
+{
+  "title": "《夜林奇遇》装箱试排 · 容量不足（无解示例）",
+  "revision_number": 1,
+  "flats": [
+    {"code": "P1", "name": "厚景片甲", "thickness": 8, "allowed_boxes": ["B1"]},
+    {"code": "P2", "name": "厚景片乙", "thickness": 8, "allowed_boxes": ["B1"]},
+    {"code": "P3", "name": "薄景片丙", "thickness": 3, "allowed_boxes": ["B1", "B2"]}
+  ],
+  "boxes": [
+    {"code": "B1", "name": "一号箱", "capacity": 10},
+    {"code": "B2", "name": "二号箱", "capacity": 10}
+  ],
+  "sealed_boxes": [],
+  "operations": [
+    {"scene": "SC1", "action": "fetch", "flat": "P3"},
+    {"scene": "SC1", "action": "return", "flat": "P3"}
+  ]
+}

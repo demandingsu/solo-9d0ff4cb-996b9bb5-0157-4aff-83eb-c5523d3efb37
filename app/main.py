@@ -20,6 +20,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from . import repository
 from .db import DB_PATH, init_db
 from .demo_data import INFEASIBLE_PAYLOAD, RISK_PAYLOAD, SAFE_PAYLOAD
+from .packing_demo_data import (
+    PACKING_BLOCKED_PAYLOAD,
+    PACKING_CAPACITY_PAYLOAD,
+    PACKING_FEASIBLE_PAYLOAD,
+    PACKING_SEALED_PAYLOAD,
+)
+from .packing_schemas import PackingPlanIn, PackingStructureError, normalize_packing_plan
+from .packing_solver import REASON_DESC, simulate_plan, solve_packing
 from .schemas import ClaimIn, SheetIn, SheetStructureError, normalize_sheet
 from .seed import seed_demo_if_empty
 from .solver import analyze
@@ -32,6 +40,15 @@ EXAMPLE_PAYLOADS = {
     "infeasible": INFEASIBLE_PAYLOAD,
 }
 
+PACKING_EXAMPLE_PAYLOADS = {
+    "feasible": PACKING_FEASIBLE_PAYLOAD,
+    "ok": PACKING_FEASIBLE_PAYLOAD,
+    "blocked": PACKING_BLOCKED_PAYLOAD,
+    "sealed": PACKING_SEALED_PAYLOAD,
+    "capacity": PACKING_CAPACITY_PAYLOAD,
+    "infeasible": PACKING_CAPACITY_PAYLOAD,
+}
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -42,16 +59,24 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="木偶戏换景暗场核查接口",
-    version="1.0.0",
+    title="木偶戏换景暗场核查与巡演装箱试排接口",
+    version="1.1.0",
     description=(
-        "舞监口令单核查服务：\n\n"
+        "舞监口令单核查 + 巡演薄景片装箱试排服务：\n\n"
+        "**口令表核查**\n"
         "- 每条口令填写最早/最晚整数秒；可声明两条口令的先后与最小间隔。\n"
         "- 每次换景指定开工/收工/熄灯/亮灯四条口令，开工严格早于收工、熄灯严格早于亮灯；"
         "同秒熄灯可开工、同秒收工可亮灯。\n"
         "- 核查接口判断是否**存在合法排法**使某次换景露在灯下，并给出该排法中每条口令的时刻。\n"
         "- 修订无解则退回、沿用原表与领单状态；修订生效即成为当前编号并停发旧单。\n"
-        "- 凭当前编号领单时，要求**所有合法排法**都让换景留在暗场内，否则拒领并返回露景排法。"
+        "- 凭当前编号领单时，要求**所有合法排法**都让换景留在暗场内，否则拒领并返回露景排法。\n\n"
+        "**装箱试排**\n"
+        "- 至多 12 片薄景片填厚度与可用箱子，2～3 只箱填可叠总厚度；"
+        "按已保存口令表的换景编号录入整场取还顺序。\n"
+        "- 开场所有景片都在箱里；取时须在箱顶，还时叠回原箱顶；同片可多次取还，散场全数归箱。\n"
+        "- 已封好的箱可提交从顶到底清单，保留该箱固定的开场装法。\n"
+        "- 输出各箱开场从顶到底清单，并标明每次换景取还该找哪只箱；"
+        "记录矛盾或没有能用的装法时说明原因。"
     ),
     lifespan=lifespan,
 )
@@ -77,7 +102,7 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
         content={
             "ok": False,
             "error": "validation_error",
-            "message": "请求体不符合口令表 schema，请查看 errors 与 /docs 中的示例。",
+            "message": "请求体不符合接口 schema，请查看 errors 与 /docs 中的示例（口令表或装箱试排）。",
             "errors": exc.errors(),
         },
     )
@@ -426,6 +451,127 @@ def claim_log() -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
+# 巡演装箱试排
+# ---------------------------------------------------------------------------
+
+def _load_scene_map(number: int | None) -> tuple[dict[str, str] | None, dict[str, Any] | None]:
+    """按编号（缺省取当前）加载口令表的 换景编号 -> 换景名称 映射。
+
+    返回 (scene_map, error_payload)；口令表不存在时 error_payload 为错误响应体。
+    """
+    row = (
+        repository.get_revision_row(number)
+        if number is not None
+        else repository.get_current_row()
+    )
+    if row is None:
+        if number is None:
+            return None, {
+                "status": 404, "error": "no_current_sheet",
+                "message": "数据库中还没有任何口令表，无法按换景编号校验取还顺序。",
+            }
+        return None, {
+            "status": 404, "error": "revision_not_found",
+            "message": f"口令表编号 {number} 不存在，无法按它的换景编号校验取还顺序。",
+            "number": number,
+        }
+    sheet = repository.load_sheet(row)
+    scene_map = {sc.code: sc.name for sc in sheet.scene_changes}
+    return scene_map, None
+
+
+def _parse_packing_or_error(plan_in: PackingPlanIn):
+    try:
+        return normalize_packing_plan(plan_in), None
+    except PackingStructureError as exc:
+        return None, error_response(
+            422, "invalid_packing_plan", "装箱试排请求结构不合法，未被接收。", errors=exc.errors
+        )
+
+
+@app.post("/api/packing/rehearse", tags=["装箱试排"], summary="装箱试排：按整场取还顺序求各箱开场装法")
+@app.post("/api/packing", tags=["装箱试排"], summary="装箱试排（别名路径）")
+def rehearse_packing(plan: PackingPlanIn) -> JSONResponse:
+    normalized, error = _parse_packing_or_error(plan)
+    if error is not None:
+        return error
+
+    scene_map, load_error = _load_scene_map(normalized.revision_number)
+    if load_error is not None:
+        status = load_error.pop("status")
+        return error_response(status, load_error.pop("error"), load_error.pop("message"), **load_error)
+
+    analysis = solve_packing(normalized, scene_map)
+    report = analysis.to_report()
+
+    if not analysis.feasible:
+        return JSONResponse(
+            status_code=200,
+            content={
+                "ok": True,
+                "feasible": False,
+                "message": f"没有能用的装法：{analysis.reason_desc}",
+                "revision_number": normalized.revision_number,
+                "plan": normalized.to_dict(),
+                **report,
+            },
+        )
+
+    # 独立复核：按输出的开场清单与归属把整场取还模拟一遍，任何箱顶违规直接报错。
+    stacks = {b.box: list(b.opening_stack) for b in analysis.boxes}
+    simulate_plan(normalized, analysis.assignments, stacks)
+
+    return JSONResponse(
+        status_code=200,
+        content={
+            "ok": True,
+            "feasible": True,
+            "message": (
+                "试排可行：opening_stacks 给出各箱开场从顶到底的景片清单，"
+                "operations 标明每次换景取还该找哪只箱。"
+            ),
+            "revision_number": normalized.revision_number,
+            "plan": normalized.to_dict(),
+            "verified_by_simulation": True,
+            **report,
+        },
+    )
+
+
+@app.get("/api/packing/examples/{name}", tags=["装箱试排"], summary="获取内置装箱试排示例载荷")
+def get_packing_example(name: str) -> JSONResponse:
+    payload = PACKING_EXAMPLE_PAYLOADS.get(name.lower())
+    if payload is None:
+        return error_response(
+            404, "example_not_found",
+            f"装箱示例 {name!r} 不存在，可选：feasible / blocked / sealed / capacity",
+        )
+    return JSONResponse(
+        status_code=200,
+        content={"ok": True, "name": name.lower(), "plan": payload},
+    )
+
+
+@app.get("/api/packing/rules", tags=["装箱试排"], summary="装箱试排判定口径说明")
+def packing_rules() -> dict[str, Any]:
+    return {
+        "scale_limits": "景片 1～12 片；箱子 2～3 只",
+        "opening_state": "开场所有景片都在箱内，每只箱内叠放且总厚度不超过可叠总厚度",
+        "fetch_rule": "取片时景片必须在箱内且位于箱顶",
+        "return_rule": "还片时景片必须在箱外，且只能叠回原箱箱顶（景片不换箱）",
+        "reuse_rule": "同一片景片可多次取还；散场时所有景片必须全数归箱",
+        "sealed_box_rule": "已封箱的提交从顶到底清单即固定开场装法，清单外景片不能再装入该箱",
+        "reasons": REASON_DESC,
+        "reason_codes": {
+            "unknown_scene": "取还记录引用了口令表中不存在的换景编号",
+            "record_conflict": "取箱外景片 / 还箱内片 / 散场未归箱",
+            "capacity_exceeded": "可用箱与可叠总厚度限制下不存在可行归属",
+            "order_conflict": "归属与容量可行，但开场叠放次序无法满足全部箱顶取片要求（如还片挡住下次取片）",
+        },
+    }
+
+
+# ---------------------------------------------------------------------------
 # 首页（演示导航）
 # ---------------------------------------------------------------------------
 
@@ -458,14 +604,15 @@ LANDING_HTML = """<!DOCTYPE html>
 </head>
 <body>
 <div class="wrap">
-  <h1>🎭 木偶戏换景暗场核查接口</h1>
-  <div class="sub">FastAPI + SQLite · 整数秒差分约束求解 · 核查 / 修订 / 领单全流程</div>
+  <h1>🎭 木偶戏换景暗场核查 + 巡演装箱试排接口</h1>
+  <div class="sub">FastAPI + SQLite · 整数秒差分约束求解 · 景片装箱回溯试排 · 核查 / 修订 / 领单 / 装箱全流程</div>
 
   <div class="cards">
     <a class="card" href="/docs"><b>📘 Swagger /docs</b><span>交互式接口演示（推荐）</span></a>
     <a class="card" href="/redoc"><b>📗 ReDoc</b><span>只读接口文档</span></a>
     <a class="card" href="/api/health"><b>❤️ 健康检查</b><span>查看当前编号与数据库路径</span></a>
     <a class="card" href="/api/revisions/current"><b>📋 当前口令表</b><span>1 号演示表 + 实时核查报告</span></a>
+    <a class="card" href="/api/packing/rules"><b>📦 装箱试排规则</b><span>取还/封箱/容量判定口径</span></a>
   </div>
 
   <h2>演示流程（在 /docs 中按顺序 Try it out）</h2>
@@ -492,7 +639,19 @@ curl -X POST http://localhost:8000/api/claim \\
 
 # 6. 提交无解修订 → 409 退回，当前仍为 2 号且领单状态保持“已领”
 curl -X POST http://localhost:8000/api/revisions \\
-  -H 'Content-Type: application/json' -d @examples/sheet_infeasible.json</code></pre>
+  -H 'Content-Type: application/json' -d @examples/sheet_infeasible.json
+
+# 7. 装箱试排（可行）：返回各箱开场从顶到底清单 + 每次取还找哪只箱
+curl -X POST http://localhost:8000/api/packing/rehearse \\
+  -H 'Content-Type: application/json' -d @examples/packing_feasible.json
+
+# 8. 装箱试排（还片挡住下次取片）→ feasible=false，order_conflict
+curl -X POST http://localhost:8000/api/packing/rehearse \\
+  -H 'Content-Type: application/json' -d @examples/packing_blocked.json
+
+# 9. 封箱试排：B1 按封箱清单保留开场装法
+curl -X POST http://localhost:8000/api/packing/rehearse \\
+  -H 'Content-Type: application/json' -d @examples/packing_sealed.json</code></pre>
 
   <h2>主要接口</h2>
   <table>
@@ -503,6 +662,9 @@ curl -X POST http://localhost:8000/api/revisions \\
     <tr><td><code>POST /api/claim</code> <code>{"number":n}</code></td><td>凭编号领单；当前编号且全排法暗场才放行</td></tr>
     <tr><td><code>GET /api/claim-log</code></td><td>领单与拒领审计记录</td></tr>
     <tr><td><code>GET /api/rules</code></td><td>约束与暗场判定语义</td></tr>
+    <tr><td><code>POST /api/packing/rehearse</code></td><td>装箱试排：按整场取还顺序求各箱开场装法，标明每次取还找哪只箱</td></tr>
+    <tr><td><code>GET /api/packing/examples/{name}</code></td><td>装箱示例：feasible / blocked / sealed / capacity</td></tr>
+    <tr><td><code>GET /api/packing/rules</code></td><td>装箱试排的取还、封箱与容量判定口径</td></tr>
   </table>
 
   <h2>判定口径</h2>

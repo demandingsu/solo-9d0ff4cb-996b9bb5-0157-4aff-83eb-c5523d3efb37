@@ -1,0 +1,26 @@
+{
+  "title": "《夜林奇遇》巡演装箱试排 · 可行示例（6 片 / 3 箱）",
+  "revision_number": 1,
+  "flats": [
+    {"code": "P1", "name": "森林·左片", "thickness": 3, "allowed_boxes": ["B1", "B2"]},
+    {"code": "P2", "name": "森林·右片", "thickness": 5, "allowed_boxes": ["B1"]},
+    {"code": "P3", "name": "树桩片", "thickness": 2, "allowed_boxes": ["B1", "B2"]},
+    {"code": "P4", "name": "木偶台底片", "thickness": 4, "allowed_boxes": ["B2", "B3"]},
+    {"code": "P5", "name": "木偶台背片", "thickness": 4, "allowed_boxes": ["B3"]},
+    {"code": "P6", "name": "夜空片", "thickness": 6, "allowed_boxes": ["B2", "B3"]}
+  ],
+  "boxes": [
+    {"code": "B1", "name": "一号箱", "capacity": 12},
+    {"code": "B2", "name": "二号箱", "capacity": 10},
+    {"code": "B3", "name": "三号箱", "capacity": 12}
+  ],
+  "sealed_boxes": [],
+  "operations": [
+    {"scene": "SC1", "action": "fetch", "flat": "P1"},
+    {"scene": "SC1", "action": "return", "flat": "P1"},
+    {"scene": "SC2", "action": "fetch", "flat": "P4"},
+    {"scene": "SC2", "action": "fetch", "flat": "P5"},
+    {"scene": "SC2", "action": "return", "flat": "P5"},
+    {"scene": "SC2", "action": "return", "flat": "P4"}
+  ]
+}
