@@ -1,0 +1,16 @@
+services:
+  cue-dark-check:
+    build: .
+    image: puppet-cue-dark-check:1.0.0
+    container_name: puppet-cue-dark-check
+    ports:
+      - "8000:8000"
+    environment:
+      DB_PATH: /data/cue_sheets.db
+    volumes:
+      # SQLite 数据库持久化到命名卷；首次启动自动建表并写入演示 1 号表
+      - cue-data:/data
+    restart: unless-stopped
+
+volumes:
+  cue-data:

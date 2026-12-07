@@ -1,0 +1,49 @@
+test_basic_window_and_gap
+  ✓ 基础可行
+  ✓ 返回排法覆盖全部口令
+  ✓ 排法通过独立复核
+  ✓ 无换景 => all_dark
+test_contradictory_window
+  ✓ 最早>最晚 => 无解
+  ✓ 给出正环冲突
+test_gap_contradiction
+  ✓ 间隔矛盾 => 无解
+test_risk_seed_exposes_sc1_only
+  ✓ 演示1号表基础可行
+  ✓ 存在露景
+  ✓ 两个换景都被分析
+  ✓ SC1 露景
+  ✓ SC2 全窗口锁死为暗场
+  ✓ SC1 违规类型为开工早于熄灯
+  ✓ 露景排法列出每条口令时刻（11 条）
+  ✓ 露景排法满足全部基础约束
+  ✓ 见证确实违反暗场包含
+  ✓ 见证中开工早于收工
+  ✓ 见证中熄灯早于亮灯
+  ✓ 每个时刻都是整数
+    SC1 witness = {'OPEN': 0, 'PUPPET': 20, 'S1': 60, 'LO1': 80, 'LF1': 100, 'ON1': 120, 'S2': 196, 'LO2': 180, 'LF2': 215, 'ON2': 221, 'EXIT': 300}
+test_safe_revision_all_dark
+  ✓ 安全修订基础可行
+  ✓ 所有换景所有排法均暗场
+  ✓ SC1 无露景分支
+  ✓ SC2 无露景分支
+  ✓ 基础参考排法通过复核
+  ✓ 暗场参考排法存在且通过复核
+  ✓ S1 最早 == LO1 最晚（允许同秒开工/熄灯）
+  ✓ LF1 最晚 == ON1 最早（允许同秒收工/亮灯）
+test_infeasible_payload
+  ✓ 无解修订被识别
+test_boundary_equalities_are_dark
+  ✓ 同秒对齐表可行
+  ✓ 同秒熄灯可开工、同秒收工可亮灯 => 判为暗场
+test_branch_b_exposure
+  ✓ 存在露景
+  ✓ 至少一个违规分支可行
+  ✓ 见证通过复核
+    witness = {'S': 0, 'O': 1, 'N': 10, 'F': 11} violation = start_before_lights_out
+test_alias_tolerance
+  ✓ 中文键规范化
+  ✓ strict 使间隔变为 3
+  ✓ 别名表可核查
+
+全部求解器断言通过：36 项

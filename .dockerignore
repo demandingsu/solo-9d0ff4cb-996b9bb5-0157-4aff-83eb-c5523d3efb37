@@ -1,0 +1,12 @@
+.venv/
+data/
+test-results/
+.git/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+tests/
+scripts/
+examples/
+README.md
+*.log

@@ -1,0 +1,59 @@
+== 冒烟测试目标：http://127.0.0.1:8000 ==
+  PASS  GET /docs 返回 200  [status=200]
+  PASS  OpenAPI 含 /api/verify
+  PASS  OpenAPI 含 /api/claim
+  PASS  健康检查 ok  [{"ok": true, "status": "ok", "db_path": "/workspace/data/cue_sheets.db", "current_number": 1, "current_claim_state": "open", "app": "puppet-cue-dark-check", "version": "1.0.0"}]
+    当前编号 = 1
+  PASS  规则语义接口
+  PASS  GET /api/verify/current 读库核查  [gate=False]
+  PASS  初始当前编号为 1  [number=1]
+  PASS  1 号表领单状态 open  [open]
+  PASS  1 号 claim_gate 判定不可领且带原因  [存在 1 次换景的合法露景排法，不满足所有合法排法均暗场，不能领单；请按报告修订。]
+  PASS  核查接口 200  [status=200]
+  PASS  1 号表基础可行
+  PASS  核查发现 1 次露景  [count=1]
+  PASS  露景换景是 SC1  [["SC1"]]
+  PASS  露景排法列出每条口令时刻（11 条）  [got 11: {'OPEN': 0, 'PUPPET': 20, 'S1': 60, 'LO1': 80, 'LF1': 100, 'ON1': 120, 'S2': 196, 'LO2': 180, 'LF2': 215, 'ON2': 221, 'EXIT': 300}]
+  PASS  露景排法满足全部合法约束  [[]]
+  PASS  见证确实露景（开工<熄灯 或 收工>亮灯）  [S1=60 LO1=80 LF1=100 ON1=120]
+  PASS  见证时刻均为整数秒
+    SC1 露景类型：start_before_lights_out
+    SC1 露景排法：{"OPEN": 0, "PUPPET": 20, "S1": 60, "LO1": 80, "LF1": 100, "ON1": 120, "S2": 196, "LO2": 180, "LF2": 215, "ON2": 221, "EXIT": 300}
+  PASS  中文别名载荷可核查  [{"ok":true,"message":"所有合法排法均让全部换景留在暗场内，可凭当前编号领单。","solvable":true,"all_dark":true,"conflict":null,"schedule":{"A":0,"B":6},"dark_schedule":{"A":0,"B":6},"scene_count":1,"exposure_count":0,"exposures"]
+  PASS  1 号领单被拒 409  [status=409 error=scene_exposed]
+  PASS  拒领响应带露景报告
+  PASS  拒领后 1 号仍为 open
+  PASS  无解修订被退回 409  [status=409 error=revision_infeasible]
+  PASS  退回响应含正环冲突
+  PASS  退回后当前编号仍是 1
+  PASS  退回后领单状态仍是 open
+  PASS  无解修订没有产生新编号  [[1]]
+  PASS  安全修订生效 201  [status=201 {"ok":true,"message":"修订 2 已生效并成为当前编号，旧编号即刻停发。 本版所有合法排法均暗场，可以领单。","revision":{"number":2,"title":"木偶戏《夜林奇遇》口令表 · 修订2号（收紧换景一窗口，全排法暗场）","is_current":true,"claim_state":"open","claimant":null,"claimed_at]
+  PASS  新编号为 2 且为当前
+  PASS  2 号核查 all_dark  [exposure_count=0]
+  PASS  2 号 claim_gate 判定可领  [所有合法排法均让换景留在暗场内，可以领单。]
+  PASS  2 号无露景
+  PASS  1 号已不再是当前
+  PASS  2 号领单成功 200  [status=200 {"ok":true,"message":"领单成功：编号 2 的全部合法排法均保证换景暗场，口令表已发放给 舞监·小李。","already_claimed":false,"receipt":{"number":2,"title":"木偶戏《夜林奇遇》口令表 · 修订2号（收紧换景一窗口，全排法暗场）","claimant":"舞监·小李","claimed_at":"2026-12-07T10]
+  PASS  回执编号/领单人  [{"number": 2, "title": "木偶戏《夜林奇遇》口令表 · 修订2号（收紧换景一窗口，全排法暗场）", "claimant": "舞监·小李", "claimed_at": "2026-12-07T10:19:27Z", "claim_state": "claimed"}]
+  PASS  成功响应附参考排法
+  PASS  2 号领单状态变为 claimed
+  PASS  2 号记录领单人
+  PASS  旧编号 1 领单 → 410  [status=410 error=old_sheet_stopped]
+  PASS  410 响应告知当前编号 2
+  PASS  路径别名领单幂等 200  [status=200]
+  PASS  第二次无解修订仍 409
+  PASS  当前仍是 2 号
+  PASS  领单状态沿用 claimed  [claimed]
+  PASS  领单人未被改动
+  PASS  不存在编号领单 → 404
+  PASS  审计含 blocked_exposed  [{'issued', 'stale_number', 'already_claimed', 'blocked_exposed', 'not_found'}]
+  PASS  审计含 issued
+  PASS  审计含 stale_number
+  PASS  审计含 already_claimed
+    领单审计结果序列： ['not_found', 'already_claimed', 'stale_number', 'issued', 'blocked_exposed']
+  PASS  示例接口 safe
+  PASS  首页 HTML 200
+
+== 结果：51 项通过，0 项失败 ==
+冒烟全流程通过 ✅

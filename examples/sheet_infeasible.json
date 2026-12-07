@@ -1,0 +1,9 @@
+{
+  "title": "木偶戏口令表 · 无解修订（最早秒晚于最晚秒，应被退回）",
+  "cues": [
+    {"code": "BAD", "name": "矛盾口令", "earliest": 100, "latest": 10},
+    {"code": "KEEP", "name": "正常口令", "earliest": 0, "latest": 50}
+  ],
+  "constraints": [],
+  "scene_changes": []
+}

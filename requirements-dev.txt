@@ -1,0 +1,2 @@
+# 运行 scripts/smoke_flow.py 端到端冒烟所需（服务本身只需要 requirements.txt）
+httpx==0.28.1
